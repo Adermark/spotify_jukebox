@@ -261,3 +261,44 @@ def test_switching_modes_takes_the_song_along(client, sonos, monkeypatch):
     run(pb.switch_mode("sonos"))         # Spotify -> Sonos: back again
     assert paused == [True]
     assert fake_sonos.queue == [uri(1)] and fake_sonos.progress_ms == 90_000 and fake_sonos.state == "PLAYING"
+
+
+def _timeout(ip="192.168.2.11"):
+    import requests
+    return requests.exceptions.ConnectTimeout(
+        f"HTTPConnectionPool(host='{ip}', port=1400): Max retries exceeded with url: /ZoneGroupTopology/Control")
+
+
+def test_brief_speaker_hiccup_is_retried(client, monkeypatch):
+    import app.sonos as sonos_mod
+    from app.sonos import SonosController
+    monkeypatch.setattr(sonos_mod, "RETRY_PAUSE", 0)
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise _timeout()
+        return "ok"
+    assert run(SonosController()._run(flaky)) == "ok" and len(calls) == 2
+
+
+def test_silent_speaker_is_named_in_a_friendly_error(client, monkeypatch):
+    import app.sonos as sonos_mod
+    from types import SimpleNamespace
+    from app.sonos import SonosController
+    monkeypatch.setattr(sonos_mod, "RETRY_PAUSE", 0)
+    c = SonosController()
+    c._zones = {"RINCON_TV": SimpleNamespace(ip_address="192.168.2.11")}
+    c._names = {"RINCON_TV": "TV Room"}
+
+    def dead():
+        raise _timeout()
+    with pytest.raises(SonosError) as exc:
+        run(c._run(dead))
+    assert exc.value.status == 503  # not logged on every tick
+    assert str(exc.value).startswith("TV Room isn't responding") and "HTTPConnectionPool" not in str(exc.value)
+
+    with pytest.raises(SonosError) as exc:
+        run(c._run(lambda: (_ for _ in ()).throw(_timeout("10.0.0.9"))))
+    assert "speaker at 10.0.0.9" in str(exc.value)

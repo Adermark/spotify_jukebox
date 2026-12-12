@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import unquote
 
+import requests
 import soco
 import soco.config
 from soco.plugins.sharelink import ShareLinkPlugin
@@ -25,6 +26,8 @@ soco.config.REQUEST_TIMEOUT = 5
 SPOTIFY_TRACK = re.compile(r"spotify:track:([A-Za-z0-9]{22})")
 DISCOVERY_TTL = 300   # seconds before speakers are looked up again
 REDISCOVER_MIN = 30   # at most one forced re-discovery per this many seconds
+RETRY_PAUSE = 0.5     # seconds before trying a speaker again after a failed connection
+SPEAKER_HOST = re.compile(r"host='([^']+)'")
 NOT_RESPONDING = ("{names} isn't responding. Unplug it for 10 seconds and plug it back in, "
                   "or untick it under Settings.")
 
@@ -74,13 +77,30 @@ class SonosController:
     async def _run(self, fn, *args):
         def call():
             with self._lock:
-                return fn(*args)
+                try:
+                    return fn(*args)
+                except requests.exceptions.ConnectionError:
+                    # The speaker didn't take the connection, so nothing was sent: one more try
+                    # rides out a brief Wi-Fi or router hiccup.
+                    time.sleep(RETRY_PAUSE)
+                    return fn(*args)
         try:
             return await asyncio.to_thread(call)
         except SonosError:
             raise
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            raise SonosError(NOT_RESPONDING.format(names=self._speaker_name(e)), 503) from e
         except Exception as e:
             raise SonosError(f"Sonos: {e}") from e
+
+    def _speaker_name(self, error: Exception) -> str:
+        """Room name of the speaker a network error was about, from its address."""
+        m = SPEAKER_HOST.search(str(error))
+        if not m:
+            return "A Sonos speaker"
+        ip = m.group(1)
+        uid = next((u for u, z in self._zones.items() if z.ip_address == ip), None)
+        return self._names.get(uid) or f"The Sonos speaker at {ip}"
 
     # --- speakers -------------------------------------------------------------------
 
