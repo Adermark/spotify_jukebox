@@ -14,13 +14,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import db
+from .adding import add_song
 from .config import check_password, config, hash_password
 from .config import save as save_config
 from .player import set_paused, upcoming
-from .queue_logic import song_key, songs_until_allowed
 from .playback import playback
 from .sonos import SonosError
 from .mdns import mdns
+from .open_api import open_app
 from .share import qr_svg, share_info
 from .spotify import SpotifyError, spotify
 
@@ -78,6 +79,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Jukebox", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/api/open", open_app)  # search and add songs from other programs, e.g. a local AI model
 
 
 @app.exception_handler(SpotifyError)
@@ -228,62 +230,10 @@ class AddBody(BaseModel):
     uri: str
 
 
-TRACK_URI = re.compile(r"^spotify:track:([A-Za-z0-9]{22})$")
-
-
 @app.post("/api/queue")
 async def add_to_queue(body: AddBody, background: BackgroundTasks, user: dict = Depends(require_user)):
-    m = TRACK_URI.match(body.uri)
-    if not m:
-        raise HTTPException(400, "Not a Spotify track")
-    s = db.get_settings()
-    if not s["requests_open"]:
-        raise HTTPException(403, "Requests are closed right now")
-    if s["max_songs_per_user"] and db.count_user_active(user["id"]) >= s["max_songs_per_user"]:
-        raise HTTPException(403, f"You already have {s['max_songs_per_user']} songs in the queue")
-
-    # Look the track up ourselves rather than trusting details from the browser.
-    track = await spotify.track(m.group(1))
-    if s["repeat_gap_songs"]:
-        check_not_repeated(track, s["repeat_gap_songs"])
-    if s["no_duplicates"] and db.track_is_active(track["uri"]):
-        raise HTTPException(409, "That song is already in the queue")
-    if not s["allow_explicit"] and track["explicit"]:
-        raise HTTPException(403, "Explicit songs aren't allowed")
-    if s["max_track_minutes"] and track["duration_ms"] > s["max_track_minutes"] * 60_000:
-        raise HTTPException(403, f"Songs longer than {s['max_track_minutes']} minutes aren't allowed")
-
-    was_empty = not upcoming()
-    item_id = db.add_item(user["id"], track)
-
-    # Interrupt auto-mode (fallback playlist / radio) if the queue was empty. It fades the
-    # music out first, so it runs after the response: the guest doesn't wait for the fade.
-    if (was_empty and playback.is_in_auto_mode()
-            and s["auto_play"] and s.get("interrupt_auto_mode", True) and playback.can_play()):
-        background.add_task(interrupt_auto_mode)
-
+    item_id, _ = await add_song(user, body.uri, background)
     return {"id": item_id}
-
-
-def check_not_repeated(track: dict, gap: int) -> None:
-    """Refuse a song (or another version of it) that's waiting in the queue or played recently."""
-    key = song_key(track["title"], track["artists"])
-    if any(song_key(i["title"], i["artists"]) == key for i in db.items_with_status("queued", "sent")):
-        raise HTTPException(409, f"A version of \"{track['title']}\" is already in the queue")
-    recent = db.recently_played(gap)
-    wait = songs_until_allowed(track, recent, gap)
-    if wait is None:
-        return
-    when = "is playing right now" if song_key(recent[0]["title"], recent[0]["artists"]) == key else "played recently"
-    raise HTTPException(409, f"\"{track['title']}\" {when}. To give other songs a turn, it can be requested "
-                             f"again after {wait} more song{'s' if wait != 1 else ''}.")
-
-
-async def interrupt_auto_mode() -> None:
-    try:
-        await playback.interrupt_auto_mode()
-    except Exception as e:
-        log.warning("Could not interrupt auto-mode: %s", e)
 
 
 @app.delete("/api/queue/{item_id}")
