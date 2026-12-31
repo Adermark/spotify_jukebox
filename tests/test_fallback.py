@@ -107,6 +107,16 @@ def test_sonos_waiting_song_plays_right_after_the_fallback_song(client, speakers
     assert fake.queue == [SONGS[0], uri(1), uri(2)]  # our own songs are never dropped
 
 
+def test_sonos_request_for_the_song_the_playlist_is_playing(client, speakers):
+    fake, p = speakers
+    run(p.start_fallback())
+    fake.queue[0] = uri(1)
+    run(p.tick())
+    add(guest(client, "Eve"), 1)
+    run(p.play_next_now())
+    assert fake.taken_over == 1 and fake.queue == [uri(1)]
+
+
 def test_sonos_stays_silent_without_a_playlist_or_when_told_to(client, speakers):
     fake, p = speakers
     db.update_settings({"fallback_playlist": ""})

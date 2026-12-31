@@ -223,9 +223,15 @@ class Player:
                 # queue intact, so nothing we sent earlier is left behind to replay later.
                 await self._skip_to(target)
             else:
-                await spotify.play_now(target["track_uri"], await self._device_id())
+                # Marked before it starts: the loop may see it playing before we get an answer.
                 if target["status"] == "queued":
                     db.mark_sent(target["id"])
+                try:
+                    await spotify.play_now(target["track_uri"], await self._device_id())
+                except Exception:
+                    if target["status"] == "queued":
+                        db.requeue([target["id"]])
+                    raise
             log.info("Jumped to: %s (added by %s)", target["title"], target["added_by"])
             return target
 

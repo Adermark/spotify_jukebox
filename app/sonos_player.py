@@ -71,6 +71,7 @@ class SonosPlayer:
         self.warning = failed[1] if failed and failed[0] == fallback_link() else None
         now = time.time()
         if st.state == "TRANSITIONING":
+            self._stopped_since = None
             return  # loading the next track; read again next tick
 
         # Stopped = the queue ran out (or nothing was started). Paused, TV, line-in or
@@ -94,6 +95,8 @@ class SonosPlayer:
             self._last_key = key
             if st.from_queue:
                 await self._requeue_lost(st)
+        elif st.state == "PLAYING" and st.from_queue and self._missed_start(st.uri):
+            db.mark_now_playing(st.uri)
 
         if not st.title or st.state == "STOPPED":
             self.now_playing = None
@@ -145,13 +148,20 @@ class SonosPlayer:
                     log.info("Queued on Sonos: %s (added by %s)", nxt["title"], nxt["added_by"])
 
     @staticmethod
-    def is_ours(st) -> bool:
-        return any(i["track_uri"] == st.uri for i in db.items_with_status("playing", "sent"))
+    def _missed_start(uri: str | None) -> bool:
+        """A song we handed over is playing but isn't marked as playing. Left like that, it would
+        count as never played and go back into the queue when it ends."""
+        return (any(i["track_uri"] == uri for i in db.items_with_status("sent"))
+                and not any(i["track_uri"] == uri for i in db.items_with_status("playing")))
 
-    def _is_fallback(self, st) -> bool:
+    @staticmethod
+    def is_ours(st, ignore_id: int | None = None) -> bool:
+        return any(i["track_uri"] == st.uri and i["id"] != ignore_id for i in db.items_with_status("playing", "sent"))
+
+    def _is_fallback(self, st, ignore_id: int | None = None) -> bool:
         """The Sonos queue holds fallback music, which the jukebox may throw out because it
         starts the fallback playlist again afterwards."""
-        return bool(fallback_link()) and st.from_queue and not self.is_ours(st)
+        return bool(fallback_link()) and st.from_queue and not self.is_ours(st, ignore_id)
 
     async def start_fallback(self) -> bool:
         """Play the fallback playlist. False if none is set."""
@@ -188,25 +198,38 @@ class SonosPlayer:
             if target is None:
                 return None
             self._autostart_after = time.time() + 10
-            await self.c.ensure_group()
-            st = await self.c.status()
-            if st is not None and st.from_queue and st.state != "STOPPED" and not self._is_fallback(st):
-                # Already playing our queue: jump to the song if it's lined up, else append it.
-                after = await self.c.upcoming(st.queue_position)
-                index = next((i for i, uri in after if uri == target["track_uri"]), None)
-                if index is None:
-                    index = await self.c.add(target["track_uri"])
-                await self.c.play_index(index)
-            else:
-                # Stopped, TV, Spotify Connect, fallback playlist...: start a fresh queue (clears leftovers and
-                # resets repeat/shuffle).
-                await self._pause_spotify_elsewhere()
-                await self.c.take_over(target["track_uri"])
+            self._stopped_since = None
+            # Marked before it starts: the loop may see it playing before we get an answer.
             if target["status"] == "queued":
                 db.mark_sent(target["id"])
+            try:
+                await self._play(target)
+            except Exception:
+                if target["status"] == "queued":
+                    db.requeue([target["id"]])
+                raise
             self._pushed_for_current = True
             log.info("Playing on Sonos: %s (added by %s)", target["title"], target["added_by"])
             return target
+
+    async def _play(self, target: dict) -> None:
+        await self.c.ensure_group()
+        st = await self.c.status()
+        # Someone may request the very song the fallback playlist is playing.
+        just_marked = target["id"] if target["status"] == "queued" else None
+        if (st is not None and st.from_queue and st.state != "STOPPED"
+                and not self._is_fallback(st, ignore_id=just_marked)):
+            # Already playing our queue: jump to the song if it's lined up, else append it.
+            after = await self.c.upcoming(st.queue_position)
+            index = next((i for i, uri in after if uri == target["track_uri"]), None)
+            if index is None:
+                index = await self.c.add(target["track_uri"])
+            await self.c.play_index(index)
+        else:
+            # Stopped, TV, Spotify Connect, fallback playlist...: start a fresh queue (clears leftovers and
+            # resets repeat/shuffle).
+            await self._pause_spotify_elsewhere()
+            await self.c.take_over(target["track_uri"])
 
     async def apply_rooms(self, uids: list[str]) -> None:
         """Save the ticked rooms, group them, and start the jukebox there if it wasn't playing.
