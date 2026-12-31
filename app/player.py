@@ -4,6 +4,7 @@ import logging
 import time
 
 from . import db
+from .fallback import context_uri, fallback_link
 from .queue_logic import order_queue
 from .spotify import SpotifyError, spotify
 from .volume import AutoModeVolume
@@ -13,6 +14,8 @@ log = logging.getLogger("jukebox.player")
 # Skips and track changes briefly report "not playing at 0:00"; only treat Spotify as
 # stopped once it has looked that way for this long.
 STOPPED_GRACE_SECONDS = 6
+# A jukebox song this close to its end counts as finished when something else starts playing.
+FINISHING_MS = 15_000
 # Most songs we'll skip past to reach ours (stale entries ahead of it in Spotify's queue).
 MAX_SKIPS = 10
 
@@ -84,6 +87,8 @@ class Player:
         self._pushed_for_current = False
         self._stopped_since: float | None = None
         self._autostart_after = 0.0  # don't auto-start before this time (gives Spotify time to react)
+        self._ours_finishing = False  # last seen playing: a jukebox song, near its end
+        self._fallback_retry_at = 0.0
         self._lock = asyncio.Lock()  # serialises Spotify queue changes from the loop and admin actions
         self._volume_device: str | None = None
         self.volume = AutoModeVolume("spotify", self._get_volume, self._set_volume,
@@ -125,6 +130,8 @@ class Player:
             if db.get_settings()["auto_play"] and now >= self._autostart_after and not is_paused():
                 if await self.play_next_now() is not None:
                     return
+                if self._ours_finishing and await self._try_fallback():
+                    return
         if pb and pb.get("is_playing"):
             seen_playing()
             if not restricted_message(pb):
@@ -140,6 +147,12 @@ class Player:
         uri = item["uri"]
         duration = item["duration_ms"]
 
+        # Our song ended with nothing queued, and Spotify went on with the rest of its album.
+        if (uri != self._last_uri and self._ours_finishing and pb.get("is_playing")
+                and db.get_settings()["auto_play"] and not restricted_message(pb)
+                and not upcoming() and not self._plays_fallback(pb) and await self._try_fallback()):
+            return
+
         # New track started (or the same track restarted from the beginning).
         if uri != self._last_uri or progress + 5000 < self._last_progress:
             db.mark_now_playing(uri)
@@ -150,6 +163,8 @@ class Player:
 
         playing_rows = db.items_with_status("playing")
         ours = playing_rows[-1] if playing_rows and playing_rows[-1]["track_uri"] == uri else None
+        if pb.get("is_playing"):
+            self._ours_finishing = bool(ours) and duration - progress <= FINISHING_MS
         images = item.get("album", {}).get("images") or []
         self.now_playing = {
             "uri": uri,
@@ -214,6 +229,37 @@ class Player:
             log.info("Jumped to: %s (added by %s)", target["title"], target["added_by"])
             return target
 
+    @staticmethod
+    def _plays_fallback(pb: dict | None) -> bool:
+        link = fallback_link()
+        return bool(link) and ((pb or {}).get("context") or {}).get("uri") == context_uri(link)
+
+    async def start_fallback(self) -> bool:
+        """Play the fallback playlist. False if none is set."""
+        link = fallback_link()
+        if not link:
+            return False
+        async with self._lock:
+            self._autostart_after = time.time() + 10
+            await spotify.play_context(context_uri(link), await self._device_id(), db.get_settings()["fallback_shuffle"])
+            db.mark_now_playing(None)
+            self._last_uri = None
+            self._ours_finishing = False
+            log.info("The queue is empty: playing the fallback playlist")
+            return True
+
+    async def _try_fallback(self) -> bool:
+        """start_fallback() for the loop: a failure is shown on the admin page and retried later."""
+        if time.time() < self._fallback_retry_at:
+            return False
+        try:
+            return await self.start_fallback()
+        except SpotifyError as e:
+            self._fallback_retry_at = time.time() + 60
+            self.warning = f"Couldn't play the fallback playlist: {e}"
+            log.warning("%s", self.warning)
+            return False
+
     async def pause_music(self) -> None:
         pb = await spotify.playback()
         if restricted_message(pb):
@@ -232,7 +278,10 @@ class Player:
             if not pb.get("is_playing"):
                 await spotify.resume((pb.get("device") or {}).get("id"))
             return None
-        return await self.play_next_now()
+        item = await self.play_next_now()
+        if item is None:
+            await self.start_fallback()
+        return item
 
     async def interrupt_auto_mode(self, play) -> dict | None:
         """Fade the fallback music out and run play() to start the jukebox queue."""
@@ -262,6 +311,8 @@ class Player:
         if restricted_message(pb := await spotify.playback()):
             raise SpotifyError(409, restricted_message(pb))
         if await self.play_next_now() is not None:
+            return
+        if self.is_playing_ours() and not self._plays_fallback(pb) and await self.start_fallback():
             return
         try:
             await spotify.skip()

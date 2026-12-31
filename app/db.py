@@ -71,6 +71,8 @@ DEFAULT_SETTINGS = {
     "push_seconds_before_end": 15,  # when to hand the next song to Spotify
     "auto_play": True,              # start the queue when Spotify is stopped
     "interrupt_auto_mode": True,    # interrupt auto-mode (fallback playlist / radio) when a song is queued
+    "fallback_playlist": "",        # Spotify playlist/album link to play when the queue runs out ("" = none)
+    "fallback_shuffle": True,       # play the fallback playlist in random order
     "pause_volume": 100,            # fallback music volume (0-100), never above the jukebox volume
     "device_id": "",                # Spotify device to play on ("" = Spotify's active device)
     "playback_mode": "spotify",     # "spotify" (Spotify Connect) or "sonos" (direct Sonos control)

@@ -7,6 +7,7 @@ talk to the speakers ourselves: Spotify tracks are put in the Sonos queue as sha
 SoCo is blocking, so every call runs in a worker thread.
 """
 import asyncio
+import random
 import re
 import threading
 import time
@@ -216,6 +217,39 @@ class SonosController:
             k.play_mode = "NORMAL"  # no repeat/shuffle: the queue must play in our order, once
         await self._run(clear)
         await self.play_index(await self.add(track_uri))
+
+    async def play_playlist(self, link: str, shuffle: bool) -> None:
+        """Replace the Sonos queue with a Spotify playlist or album and play it on repeat."""
+        def play():
+            k = self._coordinator()
+            if k is None:
+                raise SonosError("Pick the Sonos room(s) to play on under Settings.", 409)
+            k.clear_queue()
+            k.play_mode = "NORMAL"
+            ShareLinkPlugin(k).add_share_link_to_queue(link)
+            size = k.queue_size
+            if not size:
+                raise SonosError("the playlist is empty")
+            # Sonos starts at the index we give it even when shuffling, so pick a random one.
+            k.play_from_queue(random.randrange(size) if shuffle else 0)
+            k.play_mode = "SHUFFLE" if shuffle else "REPEAT_ALL"  # SHUFFLE also repeats
+        await self._run(play)
+
+    async def drop_upcoming(self) -> None:
+        """Remove everything after the current track, so that what's added next plays next."""
+        def drop():
+            k = self._coordinator()
+            if k is None:
+                return
+            k.play_mode = "NORMAL"
+            # Read the position after leaving shuffle: it may have changed.
+            position = int(k.get_current_track_info().get("playlist_position") or 0)
+            extra = k.queue_size - position
+            if position and extra > 0:
+                k.avTransport.RemoveTrackRangeFromQueue([
+                    ("InstanceID", 0), ("UpdateID", 0),
+                    ("StartingIndex", position + 1), ("NumberOfTracks", extra)])
+        await self._run(drop)
 
     async def next(self) -> None:
         await self._run(lambda: self._coordinator().next())

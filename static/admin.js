@@ -15,6 +15,8 @@ const SETTINGS = [
   ["max_track_minutes", "Max song length (minutes)", "0 = unlimited."],
   ["auto_play", "Auto-play", "Start the next song when playback is stopped (not when paused mid-song)."],
   ["interrupt_auto_mode", "Interrupt auto-mode", "When the queue was empty, play newly added songs immediately instead of waiting for fallback music to finish."],
+  ["fallback_playlist", "Fallback playlist", "Plays when a jukebox song ends and the queue is empty. Paste a Spotify playlist or album link. Press Resume to start it right away when nothing is playing. Empty = off."],
+  ["fallback_shuffle", "Shuffle the fallback playlist", ""],
   ["push_seconds_before_end", "Hand next song to the player (seconds before end)", "Songs handed over can no longer be removed or reordered."],
 ];
 
@@ -49,7 +51,7 @@ function renderNowPlaying(np) {
   const source = np.added_by
     ? el("div", {}, el("span", { class: "badge accent" }, "Queue"), " Added by ", el("span", { class: "who" }, np.added_by))
     : el("div", {}, el("span", { class: "badge" }, "Fallback music"), " ",
-        el("span", { class: "muted" }, "The queue is empty, so Spotify plays on by itself."));
+        el("span", { class: "muted" }, "The queue is empty, so other music plays meanwhile."));
   box.replaceChildren(
     el("div", { class: "now" },
       art(np.album_art),
@@ -259,13 +261,18 @@ async function loadSettings(force = false) {
   }
   form.replaceChildren(...playbackRows, ...SETTINGS.map(([key, label, help]) => {
     const isBool = typeof settings[key] === "boolean";
+    const isText = typeof settings[key] === "string";
     const input = el("input", {
       id: "set-" + key,
-      type: isBool ? "checkbox" : "number",
-      min: isBool ? null : 0,
+      type: isBool ? "checkbox" : isText ? "text" : "number",
+      min: isBool || isText ? null : 0,
+      placeholder: isText ? "https://open.spotify.com/playlist/…" : null,
       checked: isBool && settings[key],
       value: isBool ? null : settings[key],
-      onchange: () => saveSetting(key, isBool ? input.checked : Number(input.value)),
+      onchange: async () => {
+        await saveSetting(key, isBool ? input.checked : isText ? input.value : Number(input.value));
+        if (isText) input.value = settings[key];  // the cleaned-up link, or the old one if it was refused
+      },
     });
     return el("div", { class: "setting" },
       el("label", { for: "set-" + key }, label, help ? el("span", { class: "help" }, help) : null),

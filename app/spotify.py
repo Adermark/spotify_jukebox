@@ -184,6 +184,17 @@ class Spotify:
             "position_ms": max(0, position_ms),
         })
 
+    async def play_context(self, uri: str, device_id: str | None = None, shuffle: bool = False) -> None:
+        """Play a whole playlist or album, on repeat."""
+        if not device_id:
+            raise SpotifyError(404, "No Spotify device found. Open Spotify on the host device first.")
+        await self._request("PUT", "/me/player/play", params={"device_id": device_id}, json={"context_uri": uri})
+        for path, state in (("shuffle", str(shuffle).lower()), ("repeat", "context")):
+            try:
+                await self._request("PUT", f"/me/player/{path}", params={"state": state, "device_id": device_id})
+            except SpotifyError:
+                pass  # some devices don't support it; the music plays anyway
+
     async def pause(self) -> None:
         await self._request("PUT", "/me/player/pause")
 

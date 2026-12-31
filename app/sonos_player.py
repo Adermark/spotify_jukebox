@@ -8,6 +8,7 @@ import logging
 import time
 
 from . import db
+from .fallback import fallback_link
 from .player import STOPPED_GRACE_SECONDS, is_paused, next_queued, seen_playing, set_paused, upcoming
 from .sonos import SonosController, SonosError
 from .spotify import spotify
@@ -27,6 +28,10 @@ class SonosPlayer:
         self._stopped_since: float | None = None
         self._autostart_after = 0.0
         self._hold_until = 0.0  # ignore the speakers' state until then (regrouping in progress)
+        self._ours_played_last = False  # the last thing heard was a jukebox song
+        self._handed_over: str | None = None  # song taken along when switching from Spotify
+        self._fallback_error: tuple[str, str] | None = None  # (playlist link, message)
+        self._fallback_retry_at = 0.0
         self._lock = asyncio.Lock()
         self.volume = AutoModeVolume("sonos", lambda: self.c.volume(), lambda v: self.c.set_volume(v),
                                      lambda: self.c.pause(), lambda: self.c.resume())
@@ -62,7 +67,8 @@ class SonosPlayer:
             self.now_playing = None
             self.warning = "Pick the Sonos room(s) to play on under Settings."
             return
-        self.warning = None
+        failed = self._fallback_error
+        self.warning = failed[1] if failed and failed[0] == fallback_link() else None
         now = time.time()
         if st.state == "TRANSITIONING":
             return  # loading the next track; read again next tick
@@ -74,6 +80,9 @@ class SonosPlayer:
             await self._requeue_lost(st)
             if db.get_settings()["auto_play"] and now >= self._autostart_after and not is_paused():
                 if await self.play_next_now() is not None:
+                    return
+                # Only after a jukebox song: turning the TV off mustn't start the playlist.
+                if self._ours_played_last and await self._try_fallback():
                     return
         if st.state == "PLAYING":
             seen_playing()
@@ -104,6 +113,10 @@ class SonosPlayer:
                 "device": st.room,
             }
 
+        if st.state != "STOPPED":
+            self._ours_played_last = (st.state == "PLAYING" and st.from_queue
+                                      and (self.is_ours(st) or (st.uri is not None and st.uri == self._handed_over)))
+
         # Only Spotify tracks count as fallback music: TV sound and line-in keep their volume.
         if st.state == "PLAYING":
             playing = ("ours" if self.is_playing_ours() else "fallback") if st.uri else None
@@ -124,10 +137,49 @@ class SonosPlayer:
                     return
                 nxt = next_queued()
                 if nxt:
+                    if self._is_fallback(st):
+                        await self.c.drop_upcoming()  # else the rest of the playlist would go first
                     await self.c.add(nxt["track_uri"])
                     db.mark_sent(nxt["id"])
                     self._pushed_for_current = True
                     log.info("Queued on Sonos: %s (added by %s)", nxt["title"], nxt["added_by"])
+
+    @staticmethod
+    def is_ours(st) -> bool:
+        return any(i["track_uri"] == st.uri for i in db.items_with_status("playing", "sent"))
+
+    def _is_fallback(self, st) -> bool:
+        """The Sonos queue holds fallback music, which the jukebox may throw out because it
+        starts the fallback playlist again afterwards."""
+        return bool(fallback_link()) and st.from_queue and not self.is_ours(st)
+
+    async def start_fallback(self) -> bool:
+        """Play the fallback playlist. False if none is set."""
+        link = fallback_link()
+        if not link:
+            return False
+        async with self._lock:
+            self._autostart_after = time.time() + 10
+            await self.c.ensure_group()
+            await self._pause_spotify_elsewhere()
+            try:
+                await self.c.play_playlist(link, db.get_settings()["fallback_shuffle"])
+            except SonosError as e:
+                self._fallback_error = (link, f"Couldn't play the fallback playlist: {e}")
+                self._fallback_retry_at = time.time() + 60
+                raise SonosError(self._fallback_error[1], e.status) from e
+            self._fallback_error = None
+            db.mark_now_playing(None)
+            self._last_key = None
+            log.info("The queue is empty: playing the fallback playlist")
+            return True
+
+    async def _try_fallback(self) -> bool:
+        """start_fallback() for the loop: after a failure, wait a minute unless the link changed."""
+        failed = self._fallback_error
+        if failed and failed[0] == fallback_link() and time.time() < self._fallback_retry_at:
+            return False
+        return await self.start_fallback()
 
     async def play_next_now(self) -> dict | None:
         """Jump to the next song in our queue right away. Returns it, or None if the queue is empty."""
@@ -138,7 +190,7 @@ class SonosPlayer:
             self._autostart_after = time.time() + 10
             await self.c.ensure_group()
             st = await self.c.status()
-            if st is not None and st.from_queue and st.state != "STOPPED":
+            if st is not None and st.from_queue and st.state != "STOPPED" and not self._is_fallback(st):
                 # Already playing our queue: jump to the song if it's lined up, else append it.
                 after = await self.c.upcoming(st.queue_position)
                 index = next((i for i, uri in after if uri == target["track_uri"]), None)
@@ -146,7 +198,7 @@ class SonosPlayer:
                     index = await self.c.add(target["track_uri"])
                 await self.c.play_index(index)
             else:
-                # Stopped, TV, Spotify Connect...: start a fresh queue (clears leftovers and
+                # Stopped, TV, Spotify Connect, fallback playlist...: start a fresh queue (clears leftovers and
                 # resets repeat/shuffle).
                 await self._pause_spotify_elsewhere()
                 await self.c.take_over(target["track_uri"])
@@ -185,6 +237,7 @@ class SonosPlayer:
         async with self._lock:
             await self.c.ensure_group()
             await self.c.take_over(track_uri)
+            self._handed_over = track_uri
             if position_ms > 5000:
                 await self.c.seek(position_ms)
             self._autostart_after = time.time() + 10
@@ -203,7 +256,10 @@ class SonosPlayer:
             return None
         if st and st.state == "PLAYING":
             return None
-        return await self.play_next_now()
+        item = await self.play_next_now()
+        if item is None:
+            await self.start_fallback()
+        return item
 
     async def interrupt_auto_mode(self, play) -> dict | None:
         """Fade the fallback music out and run play() to start the jukebox queue."""
@@ -233,6 +289,9 @@ class SonosPlayer:
 
     async def skip(self) -> None:
         if await self.play_next_now() is not None:
+            return
+        st = await self.c.status()
+        if st and not self._is_fallback(st) and await self.start_fallback():
             return
         try:
             await self.c.next()

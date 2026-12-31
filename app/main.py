@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import db
 from .adding import add_song
+from .fallback import clean_link
 from .config import check_password, config, hash_password
 from .config import save as save_config
 from .player import set_paused, upcoming
@@ -318,6 +319,11 @@ async def get_settings():
 
 @app.put("/api/admin/settings", dependencies=[Depends(require_admin)])
 async def put_settings(changes: dict):
+    if "fallback_playlist" in changes:
+        try:
+            changes["fallback_playlist"] = clean_link(changes["fallback_playlist"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
     try:
         mode = changes.pop("playback_mode", None)
         if mode is not None:

@@ -14,8 +14,8 @@ current song has `push_seconds_before_end` seconds left, it hands the next song 
 Spotify. Until then, songs can be reordered, removed or pinned freely. Songs already handed over show
 as **up next** and are locked.
 
-When our queue is empty, Spotify keeps playing whatever it was playing, like a playlist or album. You
-can use that as a fallback playlist.
+When our queue runs out, the **Fallback playlist** from the admin settings takes over until someone adds
+a song. Without one, Spotify plays on with whatever it was playing, and Sonos speakers go silent.
 
 ## Requirements
 
@@ -137,6 +137,8 @@ Put it on a TV or print it.
   | Max song length | In minutes (0 = unlimited) |
   | Auto-play | Start the next song when Spotify is stopped (not when paused mid-song) |
   | Interrupt auto-mode | When the queue was empty, play newly added songs immediately instead of waiting for fallback music to finish. The fallback music fades out first |
+  | Fallback playlist | A Spotify playlist or album link. It starts when a jukebox song ends and the queue is empty, and comes back after every interruption. It repeats until you pause. To start it when nothing is playing, press **Resume**. It doesn't start by itself after other sound, like the TV. Needs Auto-play on. Empty = off |
+  | Shuffle the fallback playlist | Random order. When off, the playlist may start over from its first song each time it comes back |
   | Hand next song to Spotify | Seconds before the end of the current song |
 - **Users:** see how many songs each user has added, and block or unblock them. Blocking removes their
   waiting songs.
@@ -153,7 +155,8 @@ Put it on a TV or print it.
 
 Songs are started as a track within their album, because the Windows desktop client accepts a
 single-track play command but stays silent. So if the jukebox queue runs dry after a song started
-this way, Spotify continues that album.
+this way, Spotify continues that album, unless a fallback playlist is set. The fallback then replaces it
+within a few seconds, so you may hear a moment of the album.
 
 **Volume sliders:** the top of the admin page has two.
 - **Volume** is what jukebox songs play at.
@@ -290,6 +293,7 @@ the full workflow, including how to release.
 |---|---|
 | `app/main.py` | FastAPI routes: guest API, admin API, Spotify OAuth |
 | `app/open_api.py` | Open API for other programs (search, queue, add by name) |
+| `app/fallback.py` | Checks and stores the fallback playlist link. Starting it is up to each player |
 | `app/adding.py` | The rules for adding a song, shared by the guest page and the open API |
 | `app/playback.py` | Runs the playback loop for the chosen mode (Spotify or Sonos) |
 | `app/player.py` | Spotify Connect mode: watches playback and pushes the next song |
