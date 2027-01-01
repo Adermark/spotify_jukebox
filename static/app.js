@@ -131,7 +131,7 @@ let searchTimer;
 let searchSeq = 0;
 $("search").addEventListener("input", () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(runSearch, 350);
+  searchTimer = setTimeout(runSearch, 1000); // each search counts against the Spotify quota
 });
 
 async function runSearch() {
