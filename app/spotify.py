@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import logging
 import time
 from urllib.parse import urlencode
 
@@ -13,6 +14,13 @@ TOKEN_URL = "https://accounts.spotify.com/api/token"
 API_URL = "https://api.spotify.com/v1"
 SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
 
+CACHE_SECONDS = 24 * 3600  # how long search results and song details are remembered
+# How long to wait when a 429 doesn't say.
+DEFAULT_WAIT_SECONDS = 5
+DEFAULT_QUOTA_WAIT_SECONDS = 600
+
+log = logging.getLogger("jukebox.spotify")
+
 
 class SpotifyError(Exception):
     def __init__(self, status: int, message: str):
@@ -23,6 +31,55 @@ class SpotifyError(Exception):
 class NotConnected(SpotifyError):
     def __init__(self):
         super().__init__(503, "Spotify is not connected yet. The host needs to log in on the admin page.")
+
+
+class SpotifyLimited(SpotifyError):
+    """Spotify refuses this kind of request until retry_at (a 429)."""
+
+    def __init__(self, what: str, reason: str, retry_at: float):
+        super().__init__(429, f"{what} is unavailable for {describe_wait(retry_at - time.time())}: {reason}")
+        self.what = what
+        self.reason = reason
+        self.retry_at = retry_at
+
+    @property
+    def retry_after(self) -> int:
+        return max(1, round(self.retry_at - time.time()))
+
+    def payload(self) -> dict:
+        # The web page shows a clock time instead, in the visitor's own time zone.
+        return {"detail": str(self), "what": self.what, "reason": self.reason, "retry_at": self.retry_at}
+
+
+def describe_wait(seconds: float) -> str:
+    if seconds < 90:
+        return f"{max(1, round(seconds))} seconds"
+    if seconds < 90 * 60:
+        return f"about {round(seconds / 60)} minutes"
+    return f"about {round(seconds / 3600)} hours"
+
+
+class Cache:
+    """Remembers up to `size` values for CACHE_SECONDS, dropping the oldest first."""
+
+    def __init__(self, size: int):
+        self.size = size
+        self._items: dict = {}  # key -> (expires_at, value), oldest first
+
+    def get(self, key):
+        expires_at, value = self._items.get(key, (0, None))
+        return value if expires_at > time.time() else None
+
+    def put(self, key, value) -> None:
+        self._items.pop(key, None)
+        self._items[key] = (time.time() + CACHE_SECONDS, value)
+        if len(self._items) > self.size:
+            del self._items[next(iter(self._items))]
+
+
+def request_group(path: str) -> str:
+    """Spotify limits groups of endpoints separately, so a used-up search quota must not stop the player."""
+    return path.split("/")[1]
 
 
 def simplify_track(t: dict) -> dict:
@@ -42,6 +99,9 @@ class Spotify:
     def __init__(self):
         self.http = httpx.AsyncClient(timeout=10)
         self._refresh_lock = asyncio.Lock()
+        self._searches = Cache(500)  # normalised query -> tracks
+        self._tracks = Cache(5000)   # track uri -> track
+        self._albums = Cache(5000)   # track uri -> album uri
 
     async def close(self):
         await self.http.aclose()
@@ -122,7 +182,42 @@ class Spotify:
 
     # --- API ----------------------------------------------------------------------
 
+    # Calling on during a used-up quota can prolong the wait, which may be many hours. So the
+    # end time is saved and survives restarts. It belongs to one Spotify app: a new one starts fresh.
+
+    def _limits(self) -> dict:
+        saved = db.get_state("spotify_limits") or {}
+        return saved.get("groups", {}) if saved.get("client_id") == config.client_id else {}
+
+    def _check_limit(self, path: str) -> None:
+        limit = self._limits().get(request_group(path))
+        if limit and limit["until"] > time.time():
+            raise self._limited(path, limit)
+
+    def _limited(self, path: str, limit: dict) -> SpotifyLimited:
+        what = {"search": "Search", "tracks": "Adding songs"}.get(request_group(path), "Spotify playback control")
+        reason = ("the jukebox has used up its Spotify requests for now" if limit["quota"]
+                  else "Spotify asked the jukebox to slow down")
+        return SpotifyLimited(what, reason, limit["until"])
+
+    def _save_limit(self, path: str, r: httpx.Response) -> SpotifyLimited:
+        try:
+            quota = r.json()["error"]["reason"] == "QUOTA_EXCEEDED"
+        except Exception:
+            quota = False  # a plain rate limit has no reason
+        try:
+            wait = max(1, int(r.headers["Retry-After"]))
+        except (KeyError, ValueError):
+            wait = DEFAULT_QUOTA_WAIT_SECONDS if quota else DEFAULT_WAIT_SECONDS
+        limit = {"until": time.time() + wait, "quota": quota}
+        groups = {g: v for g, v in self._limits().items() if v["until"] > time.time()}
+        groups[request_group(path)] = limit
+        db.set_state("spotify_limits", {"client_id": config.client_id, "groups": groups})
+        log.warning("Spotify refused %s (%s); not calling it again for %s s", path, "quota used up" if quota else "rate limit", wait)
+        return self._limited(path, limit)
+
     async def _request(self, method: str, path: str, **kwargs):
+        self._check_limit(path)
         token = await self._access_token()
         for attempt in range(2):
             r = await self.http.request(
@@ -133,7 +228,7 @@ class Spotify:
                 continue
             break
         if r.status_code == 429:
-            raise SpotifyError(429, f"Rate limited by Spotify, retry after {r.headers.get('Retry-After', '?')}s")
+            raise self._save_limit(path, r)
         if r.status_code >= 400:
             try:
                 message = r.json()["error"]["message"]
@@ -147,13 +242,30 @@ class Spotify:
         except ValueError:
             return None  # some player endpoints return non-JSON bodies
 
+    def _remember(self, raw: dict) -> dict:
+        track = simplify_track(raw)
+        self._tracks.put(track["uri"], track)
+        if album_uri := raw.get("album", {}).get("uri"):
+            self._albums.put(track["uri"], album_uri)
+        return track
+
     async def search(self, query: str, limit: int = 10) -> list[dict]:
+        key = " ".join(query.lower().split())
+        found = self._searches.get(key)
+        if found is None:
+            found = await self._search(query)
+            self._searches.put(key, found)
+        return [dict(t) for t in found[:limit]]
+
+    async def _search(self, query: str) -> list[dict]:
+        # Always the most Spotify gives (10), so a remembered search fits any limit.
         # No market=from_token: that requires the user-read-private scope (403 otherwise).
-        data = await self._request("GET", "/search", params={"q": query, "type": "track", "limit": limit})
-        return [simplify_track(t) for t in data["tracks"]["items"] if t]
+        data = await self._request("GET", "/search", params={"q": query, "type": "track", "limit": 10})
+        return [self._remember(t) for t in data["tracks"]["items"] if t]
 
     async def track(self, track_id: str) -> dict:
-        return simplify_track(await self._request("GET", f"/tracks/{track_id}"))
+        known = self._tracks.get(f"spotify:track:{track_id}")
+        return dict(known or self._remember(await self._request("GET", f"/tracks/{track_id}")))
 
     async def playback(self) -> dict | None:
         return await self._request("GET", "/me/player")
@@ -177,9 +289,12 @@ class Spotify:
         # Start the track inside its album rather than with {"uris": [uri]}: the Windows desktop
         # client accepts a bare-uris play (204) but stays silent. If our queue then runs dry,
         # Spotify simply continues the album.
-        track = await self._request("GET", f"/tracks/{uri.rsplit(':', 1)[-1]}")
+        album_uri = self._albums.get(uri)
+        if not album_uri:
+            album_uri = (await self._request("GET", f"/tracks/{uri.rsplit(':', 1)[-1]}"))["album"]["uri"]
+            self._albums.put(uri, album_uri)
         await self._request("PUT", "/me/player/play", params={"device_id": device_id}, json={
-            "context_uri": track["album"]["uri"],
+            "context_uri": album_uri,
             "offset": {"uri": uri},
             "position_ms": max(0, position_ms),
         })

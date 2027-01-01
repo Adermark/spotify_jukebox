@@ -299,6 +299,6 @@ the full workflow, including how to release.
 | `app/player.py` | Spotify Connect mode: watches playback and pushes the next song |
 | `app/sonos.py`, `app/sonos_player.py` | Sonos mode: direct speaker control and its playback loop |
 | `app/queue_logic.py` | Queue ordering rules (pure functions, unit tested) |
-| `app/spotify.py` | Spotify Web API client with token refresh |
+| `app/spotify.py` | Spotify Web API client: token refresh, remembered searches, pausing when Spotify's quota is used up |
 | `app/db.py` | SQLite schema and queries, settings defaults |
 | `static/` | Guest page (`index.html`, `app.js`), admin page (`admin.html`, `admin.js`) |

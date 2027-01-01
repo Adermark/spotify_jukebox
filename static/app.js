@@ -152,7 +152,11 @@ async function runSearch() {
           el("button", { onclick: (ev) => addSong(t, ev.currentTarget) }, "Add")),
       ),
     ));
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    // Old results would look like they belong to the new search, and a toast is gone in seconds.
+    $("results").replaceChildren(el("li", { class: "search-error", role: "alert" }, e.message));
+  }
 }
 
 async function addSong(track, button) {

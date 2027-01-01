@@ -24,7 +24,7 @@ from .sonos import SonosError
 from .mdns import mdns
 from .open_api import open_app
 from .share import qr_svg, share_info
-from .spotify import SpotifyError, spotify
+from .spotify import SpotifyError, SpotifyLimited, spotify
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -85,6 +85,8 @@ app.mount("/api/open", open_app)  # search and add songs from other programs, e.
 
 @app.exception_handler(SpotifyError)
 async def spotify_error_handler(request: Request, exc: SpotifyError):
+    if isinstance(exc, SpotifyLimited):
+        return JSONResponse(exc.payload(), status_code=429, headers={"Retry-After": str(exc.retry_after)})
     status = exc.status if 400 <= exc.status < 600 else 502
     return JSONResponse({"detail": str(exc)}, status_code=status)
 
