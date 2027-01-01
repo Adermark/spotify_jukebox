@@ -2,7 +2,7 @@
 import asyncio
 import logging
 
-from . import db
+from . import db, queue_log
 from .config import config
 from .player import Player, is_paused
 from .sonos import SonosController, SonosError
@@ -36,6 +36,7 @@ class Playback:
             try:
                 await backend.tick()
                 backend.error = None
+                queue_log.log_order()  # songs handed over or put back, or a changed setting
             except (SpotifyError, SonosError) as e:
                 backend.error = str(e)
                 if getattr(e, "status", None) != 503:

@@ -62,7 +62,7 @@ DEFAULT_SETTINGS = {
     "requests_open": True,          # guests can add songs
     "open_api": True,               # programs on the network can search and add songs at /api/open
     "max_songs_per_user": 3,        # 0 = unlimited (counts queued + sent songs)
-    "fair_rotation": True,          # users with fewer songs queued go first
+    "fair_rotation": True,          # users take turns: after a song you go to the back of the line
     "allow_consecutive": False,     # same user twice in a row
     "no_duplicates": True,          # reject a track already in the queue
     "repeat_gap_songs": 0,          # a song can't be requested again until this many others played (0 = off)
@@ -323,6 +323,16 @@ def move_to_top(item_id: int) -> bool:
 def mark_sent(item_id: int) -> None:
     with connect() as conn:
         conn.execute("UPDATE queue_items SET status = 'sent', sent_at = ? WHERE id = ?", (time.time(), item_id))
+
+
+def last_turns() -> dict[int, float]:
+    """When each user's latest song was handed to the player."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT user_id, MAX(sent_at) AS at FROM queue_items"
+            " WHERE status IN ('sent', 'playing', 'played') AND sent_at IS NOT NULL GROUP BY user_id"
+        ).fetchall()
+    return {r["user_id"]: r["at"] for r in rows}
 
 
 def requeue(item_ids: list[int]) -> None:

@@ -7,7 +7,7 @@ const SETTINGS = [
   ["requests_open", "Accept requests", "Guests can add songs."],
   ["open_api", "Open API", "Programs on the network, such as a local AI assistant, can search and add songs by giving a name. Same rules as guests. Docs: /api/open/docs"],
   ["max_songs_per_user", "Max songs per user", "How many songs one user can have waiting. 0 = unlimited."],
-  ["fair_rotation", "Fair rotation", "Everyone's 1st song plays before anyone's 2nd, and so on."],
+  ["fair_rotation", "Fair rotation", "People take turns. After your song, you go to the back of the line, so nobody gets a 2nd song while someone else is still waiting for their 1st."],
   ["allow_consecutive", "Allow back-to-back songs from the same user", "When off, another user's song is played in between whenever possible."],
   ["no_duplicates", "Block duplicates", "Reject a song that's already in the queue."],
   ["repeat_gap_songs", "Songs between repeats", "A song can't be requested again until this many other songs have played. Other versions (live, remastered…) count as the same song. 0 = off."],

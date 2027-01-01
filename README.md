@@ -129,7 +129,7 @@ Put it on a TV or print it.
   | Playback device | Which Spotify device plays the music. Pick one if your account lists several, because Spotify sometimes reports a stale device as "active" |
   | Accept requests | Turn guest requests on or off |
   | Max songs per user | Waiting songs per user (0 = unlimited) |
-  | Fair rotation | Everyone's 1st song plays before anyone's 2nd, and so on |
+  | Fair rotation | People take turns. After your song, you go to the back of the line; with nothing waiting, you join the line when you add a song |
   | Allow back-to-back | When off, another user's song is put in between whenever possible |
   | Block duplicates | Reject a song already in the queue |
   | Songs between repeats | A song can't be requested again until this many other songs have played. Live, remastered and other versions count as the same song (matched on title and first artist, so it isn't perfect). Guests are told why and how many songs to wait. 0 = off |
@@ -175,7 +175,8 @@ the whole group, and TV sound and line-in are never turned down.
 
 Each start of the jukebox writes its own file in the `logs` folder, e.g.
 `logs/jukebox-2027-01-01_092003.log`. Logs older than 5 days are removed at the next start. The
-pages' constant refreshing is left out, so what remains is useful when something went wrong. Set
+log shows who added or removed each song and the new order every time it changes. The pages' constant
+refreshing is left out, so what remains is useful when something went wrong. Set
 `LOG_DIR` in `.env` to use another folder.
 
 ## Guests
@@ -307,6 +308,7 @@ the full workflow, including how to release.
 | `app/sonos.py`, `app/sonos_player.py` | Sonos mode: direct speaker control and its playback loop |
 | `app/queue_logic.py` | Queue ordering rules (pure functions, unit tested) |
 | `app/spotify.py` | Spotify Web API client: token refresh, remembered searches, pausing when Spotify's quota is used up |
+| `app/queue_log.py` | Logs changes to the queue and the order they give |
 | `app/logfile.py` | A log file per session, and removing old ones |
 | `app/db.py` | SQLite schema and queries, settings defaults |
 | `static/` | Guest page (`index.html`, `app.js`), admin page (`admin.html`, `admin.js`) |

@@ -35,6 +35,7 @@ def upcoming() -> list[dict]:
         fair_rotation=s["fair_rotation"],
         allow_consecutive=s["allow_consecutive"],
         last_user_id=last_user,
+        last_turns=db.last_turns(),
     )
     return sent + ordered
 

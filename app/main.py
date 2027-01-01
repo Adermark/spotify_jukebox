@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db, logfile
+from . import db, logfile, queue_log
 from .adding import add_song
 from .fallback import clean_link
 from .config import check_password, config, hash_password
@@ -247,6 +247,7 @@ async def remove_own(item_id: int, user: dict = Depends(require_user)):
         raise HTTPException(404, "Not found")
     if not db.remove_item(item_id):
         raise HTTPException(409, "That song has already been handed to the speakers and can't be removed")
+    queue_log.removed(item, by=user["name"])
     return {"ok": True}
 
 
@@ -376,6 +377,7 @@ async def admin_queue():
 async def admin_remove(item_id: int):
     if not db.remove_item(item_id):
         raise HTTPException(409, "Only songs not yet handed to the speakers can be removed")
+    queue_log.removed(db.get_item(item_id), by="the host")
     return {"ok": True}
 
 
@@ -383,6 +385,7 @@ async def admin_remove(item_id: int):
 async def admin_move_top(item_id: int):
     if not db.move_to_top(item_id):
         raise HTTPException(409, "Only songs not yet handed to the speakers can be moved")
+    queue_log.moved_to_top(db.get_item(item_id))
     return {"ok": True}
 
 
@@ -443,7 +446,11 @@ class BlockBody(BaseModel):
 
 @app.post("/api/admin/users/{user_id}/block", dependencies=[Depends(require_admin)])
 async def admin_block(user_id: int, body: BlockBody):
+    waiting = [i for i in upcoming() if i["user_id"] == user_id and i["status"] == "queued"]
     db.set_user_blocked(user_id, body.blocked)
+    if body.blocked:
+        for item in waiting:
+            queue_log.removed(item, by="the host (blocked the guest)")
     return {"ok": True}
 
 

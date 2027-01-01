@@ -4,7 +4,7 @@ import re
 
 from fastapi import BackgroundTasks, HTTPException
 
-from . import db
+from . import db, queue_log
 from .player import upcoming
 from .playback import playback
 from .queue_logic import song_key, songs_until_allowed
@@ -44,6 +44,7 @@ async def add_song(user: dict, uri: str, background: BackgroundTasks) -> tuple[i
 
     was_empty = not upcoming()
     item_id = db.add_item(user["id"], track)
+    queue_log.added(item_id)
 
     # Interrupt auto-mode (fallback playlist / radio) if the queue was empty. It fades the
     # music out first, so it runs after the response: the guest doesn't wait for the fade.
