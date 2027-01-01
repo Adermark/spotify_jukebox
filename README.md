@@ -174,6 +174,33 @@ Guests are identified by a random cookie, which is what lets the app track who a
 cookies or switching browsers makes them a new user. Guests can remove their own songs until the
 songs are handed to Spotify.
 
+## Open API (for apps and local AI models)
+
+Other programs on the network can search and add songs without logging in. Like guests on the web
+page, they just give a name: songs added as "Anna" count as Anna's, the host's rules apply the same
+way, and blocking Anna also blocks her through the API. Turn it off under **Settings → Open API**.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/open/search?q=dancing queen` | Search Spotify (up to 10 results, 5 by default) |
+| `GET /api/open/queue` | What's playing and the waiting songs, with who added each |
+| `POST /api/open/queue` | Add a song: `{"name": "Anna", "uri": "spotify:track:..."}` or `{"name": "Anna", "query": "dancing queen abba"}` (adds the best match) |
+
+Try it in the browser at `http://jukebox.local/api/open/docs`. A refused request gets a `detail`
+message meant for the person, e.g. "You already have 3 songs in the queue".
+
+```bash
+curl -X POST http://jukebox.local/api/open/queue -H "Content-Type: application/json" -d "{\"name\": \"Anna\", \"query\": \"dancing queen abba\"}"
+```
+
+**Local AI models:** the tool description is at `/api/open/openapi.json`, with the operations
+`search_songs`, `get_queue` and `add_song`. Tools that take an OpenAPI tool server, such as Open
+WebUI, can use the base URL `http://jukebox.local/api/open` directly; the API allows browser-based
+tools to call it. Otherwise give your model those three operations as tools that call the URLs above.
+
+Anyone on the network can use it, the same as the guest page. Names aren't checked, so someone can add
+songs in another person's name, just like on the web page.
+
 ## Docker
 
 Docker suits an always-on machine such as a Raspberry Pi, home server or NAS. The database is kept
@@ -262,6 +289,8 @@ the full workflow, including how to release.
 | File | What |
 |---|---|
 | `app/main.py` | FastAPI routes: guest API, admin API, Spotify OAuth |
+| `app/open_api.py` | Open API for other programs (search, queue, add by name) |
+| `app/adding.py` | The rules for adding a song, shared by the guest page and the open API |
 | `app/playback.py` | Runs the playback loop for the chosen mode (Spotify or Sonos) |
 | `app/player.py` | Spotify Connect mode: watches playback and pushes the next song |
 | `app/sonos.py`, `app/sonos_player.py` | Sonos mode: direct speaker control and its playback loop |

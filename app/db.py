@@ -1,5 +1,6 @@
 import hashlib
 import json
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS spotify_auth (
 # Admin-editable settings. The type of each default decides how input is coerced.
 DEFAULT_SETTINGS = {
     "requests_open": True,          # guests can add songs
+    "open_api": True,               # programs on the network can search and add songs at /api/open
     "max_songs_per_user": 3,        # 0 = unlimited (counts queued + sent songs)
     "fair_rotation": True,          # users with fewer songs queued go first
     "allow_consecutive": False,     # same user twice in a row
@@ -201,6 +203,18 @@ def get_user_by_token(token: str | None) -> dict | None:
 def rename_user(user_id: int, name: str) -> None:
     with connect() as conn:
         conn.execute("UPDATE users SET name = ? WHERE id = ?", (name, user_id))
+
+
+def user_by_name(name: str) -> dict:
+    """The user with this name (case ignored), created if there's none. Used by the open API,
+    where callers just say who they are. If any user by that name is blocked, that one is
+    returned, so blocking someone also covers the API."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE name = ? COLLATE NOCASE ORDER BY blocked DESC, created_at DESC LIMIT 1",
+            (name,),
+        ).fetchone()
+    return dict(row) if row else create_user(name, secrets.token_urlsafe(24))
 
 
 def set_user_blocked(user_id: int, blocked: bool) -> None:

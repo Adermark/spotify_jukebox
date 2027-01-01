@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 // Labels and help text for each setting, in display order.
 const SETTINGS = [
   ["requests_open", "Accept requests", "Guests can add songs."],
+  ["open_api", "Open API", "Programs on the network, such as a local AI assistant, can search and add songs by giving a name. Same rules as guests. Docs: /api/open/docs"],
   ["max_songs_per_user", "Max songs per user", "How many songs one user can have waiting. 0 = unlimited."],
   ["fair_rotation", "Fair rotation", "Everyone's 1st song plays before anyone's 2nd, and so on."],
   ["allow_consecutive", "Allow back-to-back songs from the same user", "When off, another user's song is played in between whenever possible."],
