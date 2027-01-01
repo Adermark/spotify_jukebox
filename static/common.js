@@ -29,11 +29,20 @@ async function api(method, path, body) {
   if (!res.ok) {
     let msg = data && data.detail;
     if (Array.isArray(msg)) msg = msg.map((d) => d.msg).join(", ");
+    if (data && data.retry_at) msg = `${data.what} is unavailable until ${clock(data.retry_at)}: ${data.reason}.`;
     const err = new Error(msg || `Request failed (${res.status})`);
     err.status = res.status;
     throw err;
   }
   return data;
+}
+
+// "11:24", or "Sat 11:24" when it isn't today.
+function clock(epochSeconds) {
+  const d = new Date(epochSeconds * 1000);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
 api.headers = {}; // extra headers for every call (the setup page adds its token)

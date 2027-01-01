@@ -4,6 +4,7 @@ import tempfile
 # Configure before the app is imported.
 _tmp = tempfile.mkdtemp()
 os.environ["CONFIG_FILE"] = os.path.join(_tmp, "test.env")  # never read or write the real .env
+os.environ["LOG_DIR"] = os.path.join(_tmp, "logs")
 os.environ["OPEN_BROWSER"] = "0"
 os.environ["ADMIN_PASSWORD"] = "secret"
 os.environ["SPOTIFY_CLIENT_ID"] = "0" * 32

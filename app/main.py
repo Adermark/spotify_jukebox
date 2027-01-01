@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, logfile
 from .adding import add_song
 from .fallback import clean_link
 from .config import check_password, config, hash_password
@@ -24,7 +24,7 @@ from .sonos import SonosError
 from .mdns import mdns
 from .open_api import open_app
 from .share import qr_svg, share_info
-from .spotify import SpotifyError, spotify
+from .spotify import SpotifyError, SpotifyLimited, spotify
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -68,6 +68,7 @@ def announce_start() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logfile.start()
     db.init_db()
     announce_start()
     tasks = [asyncio.create_task(playback.run()), asyncio.create_task(mdns.run())]
@@ -85,6 +86,8 @@ app.mount("/api/open", open_app)  # search and add songs from other programs, e.
 
 @app.exception_handler(SpotifyError)
 async def spotify_error_handler(request: Request, exc: SpotifyError):
+    if isinstance(exc, SpotifyLimited):
+        return JSONResponse(exc.payload(), status_code=429, headers={"Retry-After": str(exc.retry_after)})
     status = exc.status if 400 <= exc.status < 600 else 502
     return JSONResponse({"detail": str(exc)}, status_code=status)
 

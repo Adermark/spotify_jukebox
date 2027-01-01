@@ -81,6 +81,7 @@ select {
 .tracks .info > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tracks .sub { color: var(--muted); font-size: 0.9rem; }
 .tracks .actions { display: flex; gap: 4px; flex-shrink: 0; }
+.tracks li.search-error { color: var(--muted); }
 .tracks li.mine { box-shadow: inset 3px 0 0 var(--accent); }
 
 .badge {

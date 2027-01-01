@@ -18,7 +18,7 @@ from . import db
 from .adding import add_song
 from .player import upcoming
 from .playback import playback
-from .spotify import SpotifyError, spotify
+from .spotify import SpotifyError, SpotifyLimited, spotify
 
 _WORDS = re.compile(r"\w+")
 
@@ -38,6 +38,8 @@ open_app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET
 
 @open_app.exception_handler(SpotifyError)
 async def spotify_error_handler(request: Request, exc: SpotifyError):
+    if isinstance(exc, SpotifyLimited):
+        return JSONResponse(exc.payload(), status_code=429, headers={"Retry-After": str(exc.retry_after)})
     status = exc.status if 400 <= exc.status < 600 else 502
     return JSONResponse({"detail": str(exc)}, status_code=status)
 

@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DATABASE_PATH=/data/jukebox.db \
     CONFIG_FILE=/data/config.env \
+    LOG_DIR=/data/logs \
     OPEN_BROWSER=0
 
 WORKDIR /app
