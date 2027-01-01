@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, logfile
 from .adding import add_song
 from .fallback import clean_link
 from .config import check_password, config, hash_password
@@ -68,6 +68,7 @@ def announce_start() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logfile.start()
     db.init_db()
     announce_start()
     tasks = [asyncio.create_task(playback.run()), asyncio.create_task(mdns.run())]

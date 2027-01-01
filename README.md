@@ -171,6 +171,13 @@ Spotify desktop app (Windows and macOS) and most speakers do, iPhones don't. In 
 moves Spotify's own volume slider, not the computer's volume. On Sonos it changes the volume of
 the whole group, and TV sound and line-in are never turned down.
 
+## Log files
+
+Each start of the jukebox writes its own file in the `logs` folder, e.g.
+`logs/jukebox-2027-01-01_092003.log`. Logs older than 5 days are removed at the next start. The
+pages' constant refreshing is left out, so what remains is useful when something went wrong. Set
+`LOG_DIR` in `.env` to use another folder.
+
 ## Guests
 
 Guests are identified by a random cookie, which is what lets the app track who added what. Clearing
@@ -300,5 +307,6 @@ the full workflow, including how to release.
 | `app/sonos.py`, `app/sonos_player.py` | Sonos mode: direct speaker control and its playback loop |
 | `app/queue_logic.py` | Queue ordering rules (pure functions, unit tested) |
 | `app/spotify.py` | Spotify Web API client: token refresh, remembered searches, pausing when Spotify's quota is used up |
+| `app/logfile.py` | A log file per session, and removing old ones |
 | `app/db.py` | SQLite schema and queries, settings defaults |
 | `static/` | Guest page (`index.html`, `app.js`), admin page (`admin.html`, `admin.js`) |
