@@ -14,8 +14,8 @@ current song has `push_seconds_before_end` seconds left, it hands the next song 
 Spotify. Until then, songs can be reordered, removed or pinned freely. Songs already handed over show
 as **up next** and are locked.
 
-When our queue is empty, Spotify keeps playing whatever it was playing, like a playlist or album. You
-can use that as a fallback playlist.
+When our queue runs out, the **Fallback playlist** from the admin settings takes over until someone adds
+a song. Without one, Spotify plays on with whatever it was playing, and Sonos speakers go silent.
 
 ## Requirements
 
@@ -137,6 +137,8 @@ Put it on a TV or print it.
   | Max song length | In minutes (0 = unlimited) |
   | Auto-play | Start the next song when Spotify is stopped (not when paused mid-song) |
   | Interrupt auto-mode | When the queue was empty, play newly added songs immediately instead of waiting for fallback music to finish. The fallback music fades out first |
+  | Fallback playlist | A Spotify playlist or album link. It starts when a jukebox song ends and the queue is empty, and comes back after every interruption. It repeats until you pause. To start it when nothing is playing, press **Resume**. It doesn't start by itself after other sound, like the TV. Needs Auto-play on. Empty = off |
+  | Shuffle the fallback playlist | Random order. When off, the playlist may start over from its first song each time it comes back |
   | Hand next song to Spotify | Seconds before the end of the current song |
 - **Users:** see how many songs each user has added, and block or unblock them. Blocking removes their
   waiting songs.
@@ -153,7 +155,8 @@ Put it on a TV or print it.
 
 Songs are started as a track within their album, because the Windows desktop client accepts a
 single-track play command but stays silent. So if the jukebox queue runs dry after a song started
-this way, Spotify continues that album.
+this way, Spotify continues that album, unless a fallback playlist is set. The fallback then replaces it
+within a few seconds, so you may hear a moment of the album.
 
 **Volume sliders:** the top of the admin page has two.
 - **Volume** is what jukebox songs play at.
@@ -173,6 +176,33 @@ the whole group, and TV sound and line-in are never turned down.
 Guests are identified by a random cookie, which is what lets the app track who added what. Clearing
 cookies or switching browsers makes them a new user. Guests can remove their own songs until the
 songs are handed to Spotify.
+
+## Open API (for apps and local AI models)
+
+Other programs on the network can search and add songs without logging in. Like guests on the web
+page, they just give a name: songs added as "Anna" count as Anna's, the host's rules apply the same
+way, and blocking Anna also blocks her through the API. Turn it off under **Settings → Open API**.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/open/search?q=dancing queen` | Search Spotify (up to 10 results, 5 by default) |
+| `GET /api/open/queue` | What's playing and the waiting songs, with who added each |
+| `POST /api/open/queue` | Add a song: `{"name": "Anna", "uri": "spotify:track:..."}` or `{"name": "Anna", "query": "dancing queen abba"}` (adds the best match) |
+
+Try it in the browser at `http://jukebox.local/api/open/docs`. A refused request gets a `detail`
+message meant for the person, e.g. "You already have 3 songs in the queue".
+
+```bash
+curl -X POST http://jukebox.local/api/open/queue -H "Content-Type: application/json" -d "{\"name\": \"Anna\", \"query\": \"dancing queen abba\"}"
+```
+
+**Local AI models:** the tool description is at `/api/open/openapi.json`, with the operations
+`search_songs`, `get_queue` and `add_song`. Tools that take an OpenAPI tool server, such as Open
+WebUI, can use the base URL `http://jukebox.local/api/open` directly; the API allows browser-based
+tools to call it. Otherwise give your model those three operations as tools that call the URLs above.
+
+Anyone on the network can use it, the same as the guest page. Names aren't checked, so someone can add
+songs in another person's name, just like on the web page.
 
 ## Docker
 
@@ -262,6 +292,9 @@ the full workflow, including how to release.
 | File | What |
 |---|---|
 | `app/main.py` | FastAPI routes: guest API, admin API, Spotify OAuth |
+| `app/open_api.py` | Open API for other programs (search, queue, add by name) |
+| `app/fallback.py` | Checks and stores the fallback playlist link. Starting it is up to each player |
+| `app/adding.py` | The rules for adding a song, shared by the guest page and the open API |
 | `app/playback.py` | Runs the playback loop for the chosen mode (Spotify or Sonos) |
 | `app/player.py` | Spotify Connect mode: watches playback and pushes the next song |
 | `app/sonos.py`, `app/sonos_player.py` | Sonos mode: direct speaker control and its playback loop |

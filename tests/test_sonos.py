@@ -261,3 +261,45 @@ def test_switching_modes_takes_the_song_along(client, sonos, monkeypatch):
     run(pb.switch_mode("sonos"))         # Spotify -> Sonos: back again
     assert paused == [True]
     assert fake_sonos.queue == [uri(1)] and fake_sonos.progress_ms == 90_000 and fake_sonos.state == "PLAYING"
+
+
+def test_song_seen_playing_during_the_handover_is_not_repeated(client, sonos):
+    """The loop can look at the speakers before the command that started the song returns."""
+    fake, p = sonos
+    add(guest(client, "Eve"), 1)
+    real = fake.take_over
+
+    async def take_over(track_uri):
+        await real(track_uri)
+        await p.tick()
+    fake.take_over = take_over
+    run(p.play_next_now())
+    assert db.items_with_status("playing")[0]["track_uri"] == uri(1)
+
+
+def test_missed_start_is_caught_on_a_later_tick(client, sonos):
+    fake, p = sonos
+    add(guest(client, "Eve"), 1)
+    item = db.items_with_status("queued")[0]
+    run(fake.take_over(uri(1)))
+    run(p.tick())                       # looks like someone else's song
+    db.mark_sent(item["id"])
+    run(p.tick())
+    assert p.now_playing["added_by"] == "Eve"
+    fake.track_ends()
+    with db.connect() as conn:          # long enough ago to count as lost
+        conn.execute("UPDATE queue_items SET sent_at = sent_at - 200")
+    run(p.tick())
+    assert fake.taken_over == 1 and db.items_with_status("queued") == []
+
+
+def test_song_goes_back_in_the_queue_if_the_speakers_refuse(client, sonos):
+    fake, p = sonos
+    add(guest(client, "Eve"), 1)
+
+    async def take_over(track_uri):
+        raise SonosError("UPnP Error 800")
+    fake.take_over = take_over
+    with pytest.raises(SonosError):
+        run(p.play_next_now())
+    assert len(db.items_with_status("queued")) == 1
